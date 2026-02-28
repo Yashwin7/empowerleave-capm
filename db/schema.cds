@@ -12,15 +12,16 @@ entity LeaveType {
     defaultDays   : Integer;
 }
 
-@assert.unique: ['email']
+
 entity Employee {
     key ID    : UUID;
     name      : String(100);
     email     : String(100);
-    balances : Composition of many EmployeeLeaveBalance on balances.employee = $self;
+
+    balances  : Composition of many EmployeeLeaveBalance
+                on balances.employee = $self;
 }
 
-@assert.unique: ['employee', 'leaveType']
 entity EmployeeLeaveBalance {
     key ID           : UUID;
     employee         : Association to Employee;
@@ -39,4 +40,5 @@ entity LeaveRequest {
     reason        : String(255);
 
     status        : Status default 'Pending';
+    managerComment : String(255);
 }
