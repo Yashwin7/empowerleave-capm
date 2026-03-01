@@ -1,111 +1,138 @@
 const cds = require('@sap/cds');
 const { SELECT, UPDATE } = cds;
+const LOG = cds.log('leave-service');
 
 module.exports = cds.service.impl(async function () {
 
-    const { LeaveRequests, EmployeeLeaveBalance, Employees } = this.entities;
+    const { LeaveRequests, EmployeeLeaveBalance } = this.entities;
 
-    this.before('CREATE', 'Employees', async (req) => {
+    // =========================
+    // GLOBAL REQUEST LOGGING
+    // =========================
+    this.before('*', async (req) => {
+        LOG.info(`[REQUEST] ${req.method} ${req.path} at ${new Date().toISOString()}`);
 
-    const { email } = req.data;
-
-    const existing = await SELECT.one
-        .from(Employees)
-        .where({ email });
-
-    if (existing) {
-        return req.error(400, 'Employee with this email already exists');
-    }
-
-});
-
-    this.before('CREATE', 'EmployeeLeaveBalance', async (req) => {
-
-    const { employee_ID, leaveType_ID } = req.data;
-
-    const existing = await SELECT.one
-        .from(EmployeeLeaveBalance)
-        .where({
-            employee_ID,
-            leaveType_ID
-        });
-
-    if (existing) {
-        return req.error(400, 'Balance already exists for this employee and leave type');
-    }
-
-});
-
-    this.on('approve', 'LeaveRequests', async (req) => {
-
-    const requestID = req.params[0].ID;
-
-    const request = await SELECT.one
-        .from(LeaveRequests)
-        .where({ ID: requestID });
-
-    if (!request) {
-    return req.error(404, 'Leave request not found');
-    }
-
-    if (request.status !== 'Pending') {
-    return req.error(400, 'Only pending requests can be approved');
-    }
-
-    const start = new Date(request.startDate);
-    const end = new Date(request.endDate);
-
-    const diffTime = end - start;
-    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24)) + 1;
-
-    const balance = await SELECT.one
-        .from(EmployeeLeaveBalance)
-        .where({
-            employee_ID: request.employee_ID,
-            leaveType_ID: request.leaveType_ID
+        if (req.data && Object.keys(req.data).length > 0) {
+            LOG.info(`[PAYLOAD] ${JSON.stringify(req.data)}`);
+        }
     });
 
-    if (!balance) {
-        return req.error(404, 'Leave balance record not found');
-    }
+    // =========================
+    // GLOBAL RESPONSE LOGGING
+    // =========================
+    this.after('*', async (data, req) => {
+        LOG.info(`[RESPONSE] ${req.method} ${req.path} completed`);
+    });
 
-    if (balance.remainingDays < diffDays) {
-        return req.error(400, 'Insufficient leave balance');
-    }
+    // =========================
+    // GLOBAL ERROR LOGGING
+    // =========================
+    this.on('error', (err, req) => {
+        LOG.error(`[ERROR] ${req.method} ${req.path} -> ${err.message}`);
+    });
 
-    await UPDATE(EmployeeLeaveBalance)
-    .set({ remainingDays: balance.remainingDays - diffDays })
-    .where({ ID: balance.ID });
+    // =========================
+    // APPROVE ACTION
+    // =========================
+    this.on('approve', 'LeaveRequests', async (req) => {
 
-    await UPDATE(LeaveRequests)
-    .set({ status: 'Approved' })
-    .where({ ID: requestID });
+        const requestID = req.params[0].ID;
+        LOG.info(`Approve triggered for ${requestID}`);
 
-    return 'Leave request approved successfully';
+        const request = await SELECT.one.from(LeaveRequests).where({ ID: requestID });
 
-});
+        if (!request) {
+            LOG.error(`Request not found: ${requestID}`);
+            return req.error({
+                code: 'REQUEST_NOT_FOUND',
+                message: 'Leave request not found',
+                status: 404
+            });
+        }
 
+        if (request.status !== 'Pending') {
+            LOG.warn(`Attempt to approve non-pending request ${requestID}`);
+            return req.error({
+                code: 'INVALID_STATUS',
+                message: 'Only pending requests can be approved',
+                status: 400
+            });
+        }
+
+        const start = new Date(request.startDate);
+        const end = new Date(request.endDate);
+        const diffTime = end - start;
+        const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24)) + 1;
+
+        const rowsAffected = await UPDATE(EmployeeLeaveBalance)
+            .set({ remainingDays: { '-=': diffDays } })
+            .where({
+                employee_ID: request.employee_ID,
+                leaveType_ID: request.leaveType_ID,
+                remainingDays: { '>=': diffDays }
+            });
+
+        if (rowsAffected === 0) {
+            LOG.warn(`Insufficient balance for employee ${request.employee_ID}`);
+            return req.error({
+                code: 'BALANCE_INSUFFICIENT',
+                message: 'Insufficient leave balance',
+                target: 'remainingDays',
+                status: 400
+            });
+        }
+
+        await UPDATE(LeaveRequests)
+            .set({ status: 'Approved' })
+            .where({ ID: requestID });
+
+        LOG.info(`Leave approved successfully for ${requestID}`);
+
+        return {
+            message: 'Leave request approved successfully'
+        };
+    });
+
+    // =========================
+    // REJECT ACTION
+    // =========================
     this.on('reject', 'LeaveRequests', async (req) => {
 
-    const requestID = req.params[0].ID;
+        const requestID = req.params[0].ID;
+        LOG.info(`Reject triggered for ${requestID}`);
 
-    const request = await SELECT.one
-        .from(LeaveRequests)
-        .where({ ID: requestID });
+        const request = await SELECT.one.from(LeaveRequests).where({ ID: requestID });
 
-    if (!request) {
-        return req.error(404, 'Leave request not found');
-    }
+        if (!request) {
+            LOG.error(`Request not found: ${requestID}`);
+            return req.error({
+                code: 'REQUEST_NOT_FOUND',
+                message: 'Leave request not found',
+                status: 404
+            });
+        }
 
-    if (request.status !== 'Pending') {
-        return req.error(400, 'Only pending requests can be rejected');
-    }
+        if (request.status !== 'Pending') {
+            LOG.warn(`Attempt to reject non-pending request ${requestID}`);
+            return req.error({
+                code: 'INVALID_STATUS',
+                message: 'Only pending requests can be rejected',
+                status: 400
+            });
+        }
 
-    await UPDATE(LeaveRequests)
-        .set({ status: 'Rejected' })
-        .where({ ID: requestID });
+        await UPDATE(LeaveRequests)
+            .set({
+                status: 'Rejected',
+                managerComment: req.data.comment || null
+            })
+            .where({ ID: requestID });
 
-    return 'Leave request rejected successfully';
-});
+        LOG.info(`Leave rejected successfully for ${requestID}`);
+
+        return {
+            message: 'Leave request rejected successfully'
+        };
+    });
 
 });
