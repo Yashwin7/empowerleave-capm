@@ -2,16 +2,24 @@ using { empowerleave.db as db } from '../db/schema';
 
 service LeaveService {
 
-    @readonly
-    entity Employees as projection on db.Employee;
+    @requires: ['Employee', 'Manager', 'HR_Admin']
+    entity LeaveRequests as projection on db.LeaveRequest;
 
-    @readonly
+    @requires: 'HR_Admin'
     entity LeaveTypes as projection on db.LeaveType;
 
-    entity LeaveRequests as projection on db.LeaveRequest;
+    @readonly
+    entity Employees as projection on db.Employee;
 }
 
 extend entity LeaveService.LeaveRequests with actions {
+
+    @requires: 'Manager'
     action approve();
+
+    @requires: 'Manager'
     action rejectRequest(comment : String);
+
+    @requires: 'Employee'
+    action cancel();
 }
